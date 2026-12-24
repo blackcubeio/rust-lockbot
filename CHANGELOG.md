@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-24
+
 The port of `blackcube/lockbot` 1.0.0.
 
 - `Captcha`: `generate_challenge`, `verify_solution`, `unserialize_solution`, and the three extension points
