@@ -1,0 +1,39 @@
+[package]
+name = "blackcube-lockbot"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.94"
+description = "Blackcube Lockbot: a proof of work captcha — the application issues a challenge, the browser computes its way to the number behind it, the application verifies it. No image, no third party. Port of blackcube/lockbot."
+authors = ["Philippe Gaultier <philippe@blackcube.io>"]
+license = "BSD-3-Clause"
+homepage = "https://github.com/blackcubeio/rust-lockbot"
+repository = "https://github.com/blackcubeio/rust-lockbot"
+readme = "README.md"
+keywords = ["captcha", "proof-of-work", "hmac", "form", "blackcube"]
+categories = ["web-programming", "authentication"]
+include = ["src/**", "tests/*.rs", "docs/**", "llm-doc/**", "README.md", "CHANGELOG.md", "LICENSE.md"]
+
+[dependencies]
+hex = "0.4"
+hmac = "0.12"
+rand = "0.10"
+serde = { version = "1", features = ["derive"] }
+sha1 = "0.10"
+sha2 = "0.10"
+subtle = "2"
+thiserror = "2"
+
+[dev-dependencies]
+axum = "0.8"
+hex = "0.4"
+hmac = "0.12"
+http-body-util = "0.1"
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tower = { version = "0.5", features = ["util"] }
+
+[lints.clippy]
+# Signature Blackcube : comparaison explicite (`x == false`), jamais `!x`.
+bool_comparison = "allow"
