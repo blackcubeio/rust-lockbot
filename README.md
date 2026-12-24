@@ -18,6 +18,8 @@ blackcube-lockbot = "1.0"
 ## Usage
 
 ```rust
+use std::convert::Infallible;
+
 use blackcube_lockbot::{Algorithm, Captcha, Challenge, Lockbot, LockbotError, LockbotOptions};
 
 fn captcha() -> Result<Lockbot, LockbotError> {
@@ -25,22 +27,25 @@ fn captcha() -> Result<Lockbot, LockbotError> {
 }
 
 /// What the route of the challenge answers, as JSON: `{"algorithm": …, "salt": …, "hash": …}`.
-async fn challenge(captcha: &Lockbot) -> Challenge {
+async fn challenge(captcha: &Lockbot) -> Result<Challenge, Infallible> {
     captcha.generate_challenge().await
 }
 
 /// The field of the form: `<salt>:<hash>:<solution>:<algorithm>`.
-async fn is_human(captcha: &Lockbot, line: &str) -> bool {
+async fn is_human(captcha: &Lockbot, line: &str) -> Result<bool, Infallible> {
     match captcha.unserialize_solution(line) {
         Some(solution) => {
             captcha
                 .verify_solution(&solution.salt, &solution.hash, solution.solution, Some(solution.algorithm))
                 .await
         }
-        None => false,
+        None => Ok(false),
     }
 }
 ```
+
+`Lockbot` cannot fail: its error is `Infallible`. A captcha of the application that keeps the challenges already
+answered in a store fails when the store does not answer, with its own error.
 
 | Topic | | |
 |---|---|---|

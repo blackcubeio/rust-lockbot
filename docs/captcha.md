@@ -18,10 +18,14 @@ The trait is in scope where its methods are called: `use blackcube_lockbot::Capt
 
 | Method | Answers | Role |
 |---|---|---|
-| `generate_challenge().await` | `Challenge`: `{ algorithm, salt, hash }` | a new challenge |
-| `verify_solution(salt, hash, solution, algorithm).await` | `bool` | `true` when `hash` is the HMAC of `solution` keyed by `salt` |
+| `generate_challenge().await` | `Result<Challenge, Error>`: `{ algorithm, salt, hash }` | a new challenge |
+| `verify_solution(salt, hash, solution, algorithm).await` | `Result<bool, Error>` | `true` when `hash` is the HMAC of `solution` keyed by `salt` |
 | `unserialize_solution(line)` | `Option<Solution>`: `{ salt, hash, solution, algorithm }` | the line a form posts, read back |
 | `options()` | `&LockbotOptions` | the range and the algorithm of the captcha |
+
+`Error` is the error of the captcha (`Captcha::Error`): what it fails with when it cannot generate or check. `Lockbot`
+reads nothing and cannot fail: its error is `Infallible`, and `let Ok(…) = …;` takes the value out. A wrong solution
+is `Ok(false)`, never an error.
 
 ## Generating a challenge
 
@@ -30,7 +34,9 @@ use blackcube_lockbot::{Captcha, Challenge, Lockbot};
 
 async fn challenge(captcha: &Lockbot) -> Challenge {
     // Challenge { algorithm: Algorithm::Sha256, salt: "<64 hexadecimal characters>", hash: "<hexadecimal HMAC>" }
-    captcha.generate_challenge().await
+    let Ok(challenge) = captcha.generate_challenge().await;
+
+    challenge
 }
 ```
 
@@ -54,7 +60,9 @@ the number it stops on is the solution.
 use blackcube_lockbot::{Algorithm, Captcha, Lockbot};
 
 async fn is_verified(captcha: &Lockbot, salt: &str, hash: &str, solution: u64, algorithm: Algorithm) -> bool {
-    captcha.verify_solution(salt, hash, solution, Some(algorithm)).await
+    let Ok(is_verified) = captcha.verify_solution(salt, hash, solution, Some(algorithm)).await;
+
+    is_verified
 }
 ```
 
@@ -67,16 +75,16 @@ The browser writes its solution on one line in a field of the form: `<salt>:<has
 (`stringifySolution()` of `@blackcube/lockbot`, the `lockbot-security` attribute of `@blackcube/aurelia-lockbot`).
 
 ```rust
-use blackcube_lockbot::{Captcha, Lockbot};
+use blackcube_lockbot::Captcha;
 
-async fn is_human(captcha: &Lockbot, line: &str) -> bool {
+async fn is_human<C: Captcha>(captcha: &C, line: &str) -> Result<bool, C::Error> {
     match captcha.unserialize_solution(line) {
         Some(solution) => {
             captcha
                 .verify_solution(&solution.salt, &solution.hash, solution.solution, Some(solution.algorithm))
                 .await
         }
-        None => false,
+        None => Ok(false),
     }
 }
 ```
@@ -100,22 +108,24 @@ already been answered. Three methods of `Captcha` are there for a captcha that d
 
 | Method | Called | Returning |
 |---|---|---|
-| `secure_salt(salt: String) -> String` | when a challenge is generated | the salt sent to the browser |
-| `anti_replay(hash: &str) -> bool` | first, when a solution is verified | `false` to refuse a challenge already answered |
-| `pre_check_validity(salt: &str) -> bool` | after `anti_replay()` | `false` to refuse a salt not issued here, or issued too long ago |
+| `secure_salt(salt: String) -> Result<String, Error>` | when a challenge is generated | the salt sent to the browser |
+| `anti_replay(hash: &str) -> Result<bool, Error>` | first, when a solution is verified | `false` to refuse a challenge already answered |
+| `pre_check_validity(salt: &str) -> Result<bool, Error>` | after `anti_replay()` | `false` to refuse a salt not issued here, or issued too long ago |
 
-When either check answers `false`, the HMAC is not computed and the solution is refused.
+When either check answers `false`, the HMAC is not computed and the solution is refused. When one answers an error —
+the store it reads does not answer —, nothing is accepted and nothing is refused: `generate_challenge()` or
+`verify_solution()` answers that error, and the application decides (a status `500`, most of the time).
 
-The application writes its own type, gives it its options, and redefines the methods it needs: the others keep their
-body.
+The application writes its own type, gives it its options and its error, and redefines the methods it needs: the
+others keep their body.
 
 ```rust
 use blackcube_lockbot::{Captcha, LockbotOptions};
 
 /// What the application keeps the challenges already answered in: its Redis, its database.
 pub trait AnsweredChallenges: Send + Sync {
-    /// `true` the first time a hash is given, `false` afterwards.
-    fn remember(&self, hash: &str) -> impl Future<Output = bool> + Send;
+    /// `true` the first time a hash is given, `false` afterwards; an error when the store does not answer.
+    fn remember(&self, hash: &str) -> impl Future<Output = Result<bool, std::io::Error>> + Send;
 }
 
 pub struct OnceCaptcha<A> {
@@ -124,11 +134,13 @@ pub struct OnceCaptcha<A> {
 }
 
 impl<A: AnsweredChallenges> Captcha for OnceCaptcha<A> {
+    type Error = std::io::Error;
+
     fn options(&self) -> &LockbotOptions {
         &self.options
     }
 
-    async fn anti_replay(&self, hash: &str) -> bool {
+    async fn anti_replay(&self, hash: &str) -> Result<bool, std::io::Error> {
         self.answered_challenges.remember(hash).await
     }
 }
@@ -145,6 +157,7 @@ One captcha serves every request of the application, where the PHP builds its ob
 
 - `generate_challenge`, `verify_solution` and the three extension points are asynchronous: what an extension keeps (the
   salts already answered) is read through the network.
+- They answer a `Result`, where the PHP throws: the error is the one of the captcha, `Infallible` for `Lockbot`.
 - The algorithm of a solution is the fourth argument of `verify_solution`. There is no `setAlgorithm`: set on a shared
   captcha, it would be the algorithm of another request by the time the hash is computed.
 - That argument is an `Algorithm`, not a name. The PHP throws `InvalidArgumentException` in `setAlgorithm()` for an

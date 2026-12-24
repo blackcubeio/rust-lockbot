@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::future::Future;
 
 use hmac::{Hmac, Mac};
@@ -45,41 +46,48 @@ pub struct Solution {
 /// argument of `verify_solution`, where the PHP sets it on the object first (`setAlgorithm`). That argument is an
 /// [`Algorithm`]: a name that is not one never reaches the captcha, it is refused where it is read
 /// (`Algorithm::find`, `unserialize_solution`, the body of a request).
+///
+/// A wrong solution is `Ok(false)`. An error is something else: the captcha could not check — the store of an
+/// extension does not answer, its key is missing. It neither accepts nor refuses what it cannot check: the error
+/// goes up to the application. [`Lockbot`] reads nothing, its error is `Infallible`.
 pub trait Captcha: Send + Sync {
+    /// What the captcha fails with when it cannot generate or check: the error of its extension points.
+    type Error: std::error::Error + Send + Sync + 'static;
+
     /// The options of the captcha.
     fn options(&self) -> &LockbotOptions;
 
     /// A new challenge. The secret number is drawn between the two ends of the range, both included, and is not kept.
-    fn generate_challenge(&self) -> impl Future<Output = Challenge> + Send {
+    fn generate_challenge(&self) -> impl Future<Output = Result<Challenge, Self::Error>> + Send {
         async move {
             let options = *self.options();
-            let secured_salt = self.secure_salt(random_salt()).await;
+            let secured_salt = self.secure_salt(random_salt()).await?;
             let secret_number = random_secret_number(&options);
             let hash = compute_hash(options.algorithm(), &secured_salt, secret_number);
 
-            Challenge {
+            Ok(Challenge {
                 algorithm: options.algorithm(),
                 salt: secured_salt,
                 hash,
-            }
+            })
         }
     }
 
     /// The solution verified with the algorithm it names, the one of the captcha when it names none: `anti_replay`,
-    /// then `pre_check_validity`, then the hash computed again and compared. A wrong solution is `false`.
+    /// then `pre_check_validity`, then the hash computed again and compared. A wrong solution is `Ok(false)`.
     fn verify_solution(
         &self,
         salt: &str,
         hash: &str,
         solution: u64,
         algorithm: Option<Algorithm>,
-    ) -> impl Future<Output = bool> + Send {
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
         async move {
             let named_algorithm = algorithm.unwrap_or(self.options().algorithm());
 
-            self.anti_replay(hash).await == true
-                && self.pre_check_validity(salt).await == true
-                && is_same_hash(&compute_hash(named_algorithm, salt, solution), hash)
+            Ok(self.anti_replay(hash).await? == true
+                && self.pre_check_validity(salt).await? == true
+                && is_same_hash(&compute_hash(named_algorithm, salt, solution), hash))
         }
     }
 
@@ -106,18 +114,18 @@ pub trait Captcha: Send + Sync {
     }
 
     /// Called first when a solution is verified: `false` refuses a challenge that has already been answered.
-    fn anti_replay(&self, _hash: &str) -> impl Future<Output = bool> + Send {
-        async { true }
+    fn anti_replay(&self, _hash: &str) -> impl Future<Output = Result<bool, Self::Error>> + Send {
+        async { Ok(true) }
     }
 
     /// Called after `anti_replay`: `false` refuses a salt this server did not issue, or issued too long ago.
-    fn pre_check_validity(&self, _salt: &str) -> impl Future<Output = bool> + Send {
-        async { true }
+    fn pre_check_validity(&self, _salt: &str) -> impl Future<Output = Result<bool, Self::Error>> + Send {
+        async { Ok(true) }
     }
 
     /// Called when a challenge is generated: turns the random salt into the one sent to the client.
-    fn secure_salt(&self, salt: String) -> impl Future<Output = String> + Send {
-        async move { salt }
+    fn secure_salt(&self, salt: String) -> impl Future<Output = Result<String, Self::Error>> + Send {
+        async move { Ok(salt) }
     }
 }
 
@@ -134,6 +142,8 @@ impl Lockbot {
 }
 
 impl Captcha for Lockbot {
+    type Error = Infallible;
+
     fn options(&self) -> &LockbotOptions {
         &self.options
     }

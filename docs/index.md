@@ -31,7 +31,7 @@ of axum, or of any other. The browser side is `@blackcube/lockbot` (or `@blackcu
 | You want to… | Use |
 |---|---|
 | Protect a form | a `GET` route answering `generate_challenge()`; in the route of the form, `unserialize_solution()` then `verify_solution()` |
-| A verdict without a form | a `POST` route answering `{"captcha": verify_solution(…)}` |
+| A verdict without a form | a `POST` route answering `{"captcha": verify_solution(…)?}` |
 | More or less work for the browser | the highest secret number of `LockbotOptions` |
 | Refuse a challenge answered twice, or not issued here | a type of the application that implements `Captcha`: `anti_replay()`, `pre_check_validity()`, `secure_salt()` |
 
@@ -41,6 +41,9 @@ of axum, or of any other. The browser side is `@blackcube/lockbot` (or `@blackcu
   application keeps its paths, its middlewares and its validation.
 - **`false` is "not verified".** `verify_solution()` answers a boolean; `unserialize_solution()` answers `None` for a
   line that is not a solution. A wrong solution is never an error.
+- **An error is "could not check".** `generate_challenge()` and `verify_solution()` answer a `Result`: the error is
+  the one of the captcha of the application, when what it keeps (the challenges already answered) does not answer. It
+  neither accepts nor refuses what it cannot check. `Lockbot` reads nothing: its error is `Infallible`.
 - **The algorithm is named as the client sees it**: `sha1`, `sha256`, `sha384`, `sha512`, read without its case. Any
   other name is refused where it is read.
 - **One captcha for the application.** It is built when the application starts and shared; nothing in it depends on
