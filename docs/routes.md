@@ -5,6 +5,8 @@ The crate declares no route: the application writes them, with its paths, its mi
 for axum; the crate does not depend on it.
 
 ```rust
+use std::convert::Infallible;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
@@ -17,24 +19,24 @@ struct Contact {
     captcha: String,
 }
 
-async fn challenge(State(captcha): State<Lockbot>) -> Json<Challenge> {
-    Json(captcha.generate_challenge().await)
+async fn challenge(State(captcha): State<Lockbot>) -> Result<Json<Challenge>, Infallible> {
+    Ok(Json(captcha.generate_challenge().await?))
 }
 
-async fn contact(State(captcha): State<Lockbot>, Form(contact): Form<Contact>) -> StatusCode {
+async fn contact(State(captcha): State<Lockbot>, Form(contact): Form<Contact>) -> Result<StatusCode, Infallible> {
     let is_human = match captcha.unserialize_solution(&contact.captcha) {
         Some(solution) => {
             captcha
                 .verify_solution(&solution.salt, &solution.hash, solution.solution, Some(solution.algorithm))
-                .await
+                .await?
         }
         None => false,
     };
 
     match is_human {
         // the form is handled here
-        true => StatusCode::NO_CONTENT,
-        false => StatusCode::BAD_REQUEST,
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Ok(StatusCode::BAD_REQUEST),
     }
 }
 
@@ -46,14 +48,33 @@ fn routes(captcha: Lockbot) -> Router {
 }
 ```
 
-`Lockbot` is copied into each request. A captcha of the application that holds a connection is shared instead:
-`State<Arc<MyCaptcha>>`.
+`Lockbot` is copied into each request, and cannot fail: the error of the routes is `Infallible`. A captcha of the
+application that holds a connection is shared instead (`State<Arc<MyCaptcha>>`), and its error becomes the answer the
+application chooses when the captcha could not check:
+
+```rust
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use blackcube_lockbot::{Captcha, Challenge};
+
+async fn challenge<C: Captcha + 'static>(State(captcha): State<Arc<C>>) -> Result<Json<Challenge>, StatusCode> {
+    match captcha.generate_challenge().await {
+        Ok(challenge) => Ok(Json(challenge)),
+        // the error is logged here
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+```
 
 | Route | Request | Answer |
 |---|---|---|
 | the challenge | any | `generate_challenge()`: JSON `{"algorithm": string, "salt": string, "hash": string}` |
 | the form | the line `<salt>:<hash>:<solution>:<algorithm>` in a field | what the application decides; the line is read with `unserialize_solution()` |
 | the verdict, when the browser asks for one | JSON `{salt, hash, solution, algorithm}` | `{"captcha": bool}` from `verify_solution()` |
+| any of them, when the captcha could not check | | the error of the captcha: what the application answers, `500` most of the time |
 
 ## The challenge
 
@@ -72,6 +93,8 @@ Only when the browser asks for a verdict before sending the form (`verifySolutio
 the same keeps the browser side unchanged.
 
 ```rust
+use std::convert::Infallible;
+
 use axum::Json;
 use axum::extract::State;
 use blackcube_lockbot::{Captcha, Lockbot, Solution};
@@ -82,12 +105,15 @@ struct Verdict {
     captcha: bool,
 }
 
-async fn solution(State(captcha): State<Lockbot>, Json(solution): Json<Solution>) -> Json<Verdict> {
+async fn solution(
+    State(captcha): State<Lockbot>,
+    Json(solution): Json<Solution>,
+) -> Result<Json<Verdict>, Infallible> {
     let is_verified = captcha
         .verify_solution(&solution.salt, &solution.hash, solution.solution, Some(solution.algorithm))
-        .await;
+        .await?;
 
-    Json(Verdict { captcha: is_verified })
+    Ok(Json(Verdict { captcha: is_verified }))
 }
 ```
 

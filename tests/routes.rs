@@ -2,6 +2,8 @@
 //! handlers of blackcube/lockbot answer — the challenge as JSON, the verdict `{"captcha": bool}` —, which is what
 //! `@blackcube/lockbot` reads in the browser.
 
+use std::convert::Infallible;
+
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{Request, StatusCode, header};
@@ -26,11 +28,11 @@ struct Contact {
     captcha: String,
 }
 
-async fn challenge(State(captcha): State<Lockbot>) -> Json<Challenge> {
-    Json(captcha.generate_challenge().await)
+async fn challenge(State(captcha): State<Lockbot>) -> Result<Json<Challenge>, Infallible> {
+    Ok(Json(captcha.generate_challenge().await?))
 }
 
-async fn solution(State(captcha): State<Lockbot>, Json(solution): Json<Solution>) -> Json<Verdict> {
+async fn solution(State(captcha): State<Lockbot>, Json(solution): Json<Solution>) -> Result<Json<Verdict>, Infallible> {
     let is_verified = captcha
         .verify_solution(
             &solution.salt,
@@ -38,12 +40,12 @@ async fn solution(State(captcha): State<Lockbot>, Json(solution): Json<Solution>
             solution.solution,
             Some(solution.algorithm),
         )
-        .await;
+        .await?;
 
-    Json(Verdict { captcha: is_verified })
+    Ok(Json(Verdict { captcha: is_verified }))
 }
 
-async fn contact(State(captcha): State<Lockbot>, Form(contact): Form<Contact>) -> StatusCode {
+async fn contact(State(captcha): State<Lockbot>, Form(contact): Form<Contact>) -> Result<StatusCode, Infallible> {
     let is_human = match captcha.unserialize_solution(&contact.captcha) {
         Some(solution) => {
             captcha
@@ -53,14 +55,14 @@ async fn contact(State(captcha): State<Lockbot>, Form(contact): Form<Contact>) -
                     solution.solution,
                     Some(solution.algorithm),
                 )
-                .await
+                .await?
         }
         None => false,
     };
 
     match is_human {
-        true => StatusCode::NO_CONTENT,
-        false => StatusCode::BAD_REQUEST,
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Ok(StatusCode::BAD_REQUEST),
     }
 }
 

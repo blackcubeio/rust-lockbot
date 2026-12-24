@@ -2,6 +2,9 @@
 //! `Captcha(0, 50, algorithm)->generateChallenge()` of blackcube/lockbot on 2026-12-09, with the number WebCrypto found
 //! for each one and that its `verifySolution()` accepted (`tests/Support/ReferenceSolutions.php`). No mock.
 
+use std::convert::Infallible;
+use std::fmt;
+
 use blackcube_lockbot::{
     Algorithm, Captcha, Challenge, Lockbot, LockbotError, LockbotOptions, Solution, compute_hash, is_same_hash,
 };
@@ -75,36 +78,72 @@ fn find_numbers(challenge: &Challenge) -> Vec<u64> {
 struct SecuredSaltCaptcha(LockbotOptions);
 
 impl Captcha for SecuredSaltCaptcha {
+    type Error = Infallible;
+
     fn options(&self) -> &LockbotOptions {
         &self.0
     }
 
-    async fn secure_salt(&self, salt: String) -> String {
-        format!("secured-{salt}")
+    async fn secure_salt(&self, salt: String) -> Result<String, Infallible> {
+        Ok(format!("secured-{salt}"))
     }
 }
 
 struct AlreadyAnsweredCaptcha(LockbotOptions);
 
 impl Captcha for AlreadyAnsweredCaptcha {
+    type Error = Infallible;
+
     fn options(&self) -> &LockbotOptions {
         &self.0
     }
 
-    async fn anti_replay(&self, _hash: &str) -> bool {
-        false
+    async fn anti_replay(&self, _hash: &str) -> Result<bool, Infallible> {
+        Ok(false)
     }
 }
 
 struct UnknownSaltCaptcha(LockbotOptions);
 
 impl Captcha for UnknownSaltCaptcha {
+    type Error = Infallible;
+
     fn options(&self) -> &LockbotOptions {
         &self.0
     }
 
-    async fn pre_check_validity(&self, _salt: &str) -> bool {
-        false
+    async fn pre_check_validity(&self, _salt: &str) -> Result<bool, Infallible> {
+        Ok(false)
+    }
+}
+
+/// A captcha whose store does not answer: it can neither issue nor check.
+struct SilentStoreCaptcha(LockbotOptions);
+
+#[derive(Debug, PartialEq)]
+struct SilentStore;
+
+impl fmt::Display for SilentStore {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the store does not answer")
+    }
+}
+
+impl std::error::Error for SilentStore {}
+
+impl Captcha for SilentStoreCaptcha {
+    type Error = SilentStore;
+
+    fn options(&self) -> &LockbotOptions {
+        &self.0
+    }
+
+    async fn anti_replay(&self, _hash: &str) -> Result<bool, SilentStore> {
+        Err(SilentStore)
+    }
+
+    async fn secure_salt(&self, _salt: String) -> Result<String, SilentStore> {
+        Err(SilentStore)
     }
 }
 
@@ -116,7 +155,8 @@ async fn accepts_the_reference_solutions() {
         assert!(
             captcha
                 .verify_solution(reference.salt, reference.hash, reference.solution, None)
-                .await,
+                .await
+                .expect("a verdict"),
             "{}",
             reference.algorithm
         );
@@ -129,7 +169,8 @@ async fn refuses_another_number() {
         let captcha = captcha(0, 50, reference.algorithm);
         let is_verified = captcha
             .verify_solution(reference.salt, reference.hash, reference.solution + 1, None)
-            .await;
+            .await
+            .expect("a verdict");
 
         assert!(is_verified == false, "{}", reference.algorithm);
     }
@@ -145,7 +186,8 @@ async fn refuses_another_algorithm() {
             SHA256_SOLUTION.solution,
             None,
         )
-        .await;
+        .await
+        .expect("a verdict");
 
     assert!(is_verified == false);
 }
@@ -162,6 +204,7 @@ async fn verifies_a_solution_with_the_algorithm_it_names_not_the_one_of_the_capt
                 Some(algorithm),
             )
             .await
+            .expect("a verdict")
     };
 
     assert!(verify(Algorithm::Sha256).await);
@@ -187,11 +230,18 @@ async fn refuses_a_hash_of_another_length_or_another_case() {
         salt, hash, solution, ..
     } = *SHA256_SOLUTION;
 
-    assert!(captcha.verify_solution(salt, &hash[..32], solution, None).await == false);
+    assert!(
+        captcha
+            .verify_solution(salt, &hash[..32], solution, None)
+            .await
+            .expect("a verdict")
+            == false
+    );
     assert!(
         captcha
             .verify_solution(salt, &hash.to_uppercase(), solution, None)
             .await
+            .expect("a verdict")
             == false
     );
 }
@@ -199,7 +249,7 @@ async fn refuses_a_hash_of_another_length_or_another_case() {
 #[tokio::test]
 async fn generates_a_challenge_solved_by_one_number_inside_the_range() {
     let captcha = captcha(10, 40, "sha384");
-    let challenge = captcha.generate_challenge().await;
+    let challenge = captcha.generate_challenge().await.expect("a challenge");
     let found_numbers = find_numbers(&challenge);
 
     assert_eq!(challenge.algorithm.as_str(), "sha384");
@@ -212,6 +262,7 @@ async fn generates_a_challenge_solved_by_one_number_inside_the_range() {
         captcha
             .verify_solution(&challenge.salt, &challenge.hash, found_numbers[0], None)
             .await
+            .expect("a verdict")
     );
 }
 
@@ -221,7 +272,7 @@ async fn draws_both_ends_of_the_range() {
     let mut drawn_numbers = Vec::new();
 
     for _ in 0..200 {
-        drawn_numbers.extend(find_numbers(&captcha.generate_challenge().await));
+        drawn_numbers.extend(find_numbers(&captcha.generate_challenge().await.expect("a challenge")));
     }
     drawn_numbers.sort_unstable();
     drawn_numbers.dedup();
@@ -232,8 +283,8 @@ async fn draws_both_ends_of_the_range() {
 #[tokio::test]
 async fn generates_two_different_challenges_in_sha256_by_default() {
     let captcha = Lockbot::default();
-    let first_challenge = captcha.generate_challenge().await;
-    let second_challenge = captcha.generate_challenge().await;
+    let first_challenge = captcha.generate_challenge().await.expect("a challenge");
+    let second_challenge = captcha.generate_challenge().await.expect("a challenge");
 
     assert_eq!(captcha.options().min_secret_number(), 0);
     assert_eq!(captcha.options().max_secret_number(), 1_000_000);
@@ -255,6 +306,7 @@ async fn reads_the_name_of_an_algorithm_without_its_case() {
                 None
             )
             .await
+            .expect("a verdict")
     );
 }
 
@@ -312,6 +364,7 @@ async fn unserializes_the_line_of_the_client() {
                     Some(solution.algorithm)
                 )
                 .await
+                .expect("a verdict")
         );
     }
 }
@@ -351,7 +404,7 @@ fn does_not_unserialize_what_is_not_a_solution() {
 #[tokio::test]
 async fn sends_the_secured_salt_in_the_challenge_and_computes_the_hash_with_it() {
     let captcha = SecuredSaltCaptcha(*captcha(0, 50, "sha256").options());
-    let challenge = captcha.generate_challenge().await;
+    let challenge = captcha.generate_challenge().await.expect("a challenge");
 
     assert!(challenge.salt.starts_with("secured-"));
     assert_eq!(challenge.salt.len(), 72);
@@ -369,14 +422,34 @@ async fn refuses_on_anti_replay_and_on_pre_check_validity_before_the_hash_is_che
         AlreadyAnsweredCaptcha(options)
             .verify_solution(salt, hash, solution, None)
             .await
+            .expect("a verdict")
             == false
     );
     assert!(
         UnknownSaltCaptcha(options)
             .verify_solution(salt, hash, solution, None)
             .await
+            .expect("a verdict")
             == false
     );
+}
+
+#[tokio::test]
+async fn neither_accepts_nor_refuses_what_it_cannot_check() {
+    let captcha = SilentStoreCaptcha(*captcha(0, 50, "sha256").options());
+    let ReferenceSolution {
+        salt, hash, solution, ..
+    } = *SHA256_SOLUTION;
+
+    assert_eq!(
+        captcha.verify_solution(salt, hash, solution, None).await,
+        Err(SilentStore)
+    );
+    assert_eq!(
+        captcha.verify_solution(salt, hash, solution + 1, None).await,
+        Err(SilentStore)
+    );
+    assert_eq!(captcha.generate_challenge().await, Err(SilentStore));
 }
 
 #[test]
